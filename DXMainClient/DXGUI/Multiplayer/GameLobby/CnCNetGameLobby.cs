@@ -7,6 +7,7 @@ using System.Text;
 
 using ClientCore;
 using ClientCore.Extensions;
+using ClientCore.Launch;
 
 using ClientGUI;
 
@@ -104,6 +105,7 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 new StringCommandHandler(TunnelNegotiationCommands.ChangeTunnelServer, HandleTunnelServerChangeMessage),
                 new StringCommandHandler(TunnelNegotiationCommands.NegotiationReport, HandleNegotiationReportMessage),
                 new StringCommandHandler(TunnelNegotiationCommands.RenegotiateAll, HandleRenegotiateAll),
+                new StringCommandHandler(TunnelTableExchange.IRC_COMMAND, HandleTunnelTableMessage),
                 new StringCommandHandler("GSETTINGS", ApplyGameLobbySettings)
             };
 
@@ -538,13 +540,12 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
 
             if (v3Info?.Tunnel != null && status is null or NegotiationStatus.Succeeded)
             {
-                // NegotiatedPacketLoss is set on both peers (decider measures it, non-decider
-                // receives it in the TunnelChoice packet), so both sides display correct stats.
+                // Live figures from the pair's heartbeats, measured in both directions.
                 string tooltip = "Ping:".L10N("Client:Main:PlayerInfoPing") + " " + pInfo.Ping.ToString() + "\n" +
                                  "Tunnel:".L10N("Client:Main:Tunnel") + " " + v3Info.Tunnel.Name;
 
-                if (v3Info.NegotiatedPacketLoss.HasValue)
-                    tooltip += "\n" + "Packet Loss:".L10N("Client:Main:PacketLoss") + " " + $"{v3Info.NegotiatedPacketLoss.Value:F1}%";
+                if (v3Info.PacketLoss.HasValue)
+                    tooltip += "\n" + "Packet Loss:".L10N("Client:Main:PacketLoss") + " " + $"{v3Info.PacketLoss.Value:F1}%";
 
                 return tooltip;
             }
@@ -1290,6 +1291,9 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
         void IV3NegotiationHost.SendNegotiationReport(string message)
             => channel.SendCTCPMessage(message, QueuedMessageType.GAME_NEGOTIATION_MESSAGE, 10);
 
+        void IV3NegotiationHost.SendTunnelTable(string message)
+            => channel?.SendCTCPMessage(message, QueuedMessageType.SYSTEM_MESSAGE, 10);
+
         void IV3NegotiationHost.AddNotice(string message, Color color) => AddNotice(message, color);
 
         void IV3NegotiationHost.OnNegotiationStateChanged()
@@ -1688,6 +1692,9 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             _negotiator.HandleNegotiationReportMessage(sender, data);
             CheckAllNegotiationsComplete();
         }
+
+        private void HandleTunnelTableMessage(string sender, string data)
+            => _negotiator.HandleTunnelTableMessage(sender, data);
 
         private void HandleRenegotiateAll(string sender, string data)
         {
@@ -2102,7 +2109,8 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
                 Convert.ToInt32(RemoveStartingLocations)));
             SetRandomStartingLocations(removeStartingLocations);
 
-            RandomSeed = randomSeed;
+            if (parseSuccess)
+                RandomSeed = randomSeed;
 
             if (parts.Length > partIndex + 9)
             {
@@ -2446,29 +2454,31 @@ namespace DTAClient.DXGUI.Multiplayer.GameLobby
             base.StartGame();
         }
 
-        protected override void WriteSpawnIniAdditions(IniFile iniFile)
+        protected override MatchSession GetMatchSession()
         {
-            base.WriteSpawnIniAdditions(iniFile);
-
             PlayerInfo localPlayer = FindLocalPlayer();
             if (localPlayer == null)
-                return;
+                return null;
+
+            TunnelEndpoint tunnel = null;
 
             if (_tunnelMode != TunnelMode.V2Legacy)
             {
                 // Tell the game to connect to our bridge.
-                iniFile.SetStringValue("Tunnel", "Ip", IPAddress.Loopback.ToString());
-                iniFile.SetIntValue("Tunnel", "Port", tunnelHandler.ReservedGamePort ?? localPlayer.Port);
+                tunnel = new TunnelEndpoint(IPAddress.Loopback.ToString(), tunnelHandler.ReservedGamePort ?? localPlayer.Port);
             }
             else if (tunnelHandler.CurrentTunnel != null)
             {
-                iniFile.SetStringValue("Tunnel", "Ip", tunnelHandler.CurrentTunnel.Address);
-                iniFile.SetIntValue("Tunnel", "Port", tunnelHandler.CurrentTunnel.Port);
+                tunnel = new TunnelEndpoint(tunnelHandler.CurrentTunnel.Address, tunnelHandler.CurrentTunnel.Port);
             }
 
-            iniFile.SetIntValue("Settings", "GameID", UniqueGameID);
-            iniFile.SetBooleanValue("Settings", "Host", IsHost);
-            iniFile.SetIntValue("Settings", "Port", localPlayer.Port);
+            return new TunnelMatchSession
+            {
+                Tunnel = tunnel,
+                GameID = UniqueGameID,
+                IsHost = IsHost,
+                Port = localPlayer.Port,
+            };
         }
         protected override void SendChatMessage(string message) => channel.SendChatMessage(message, chatColor);
 
